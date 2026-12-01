@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DEAD ISLAND</title>
+<style>
+body{margin:0;background:#10191d;color:white;font-family:Arial;text-align:center}
+header{background:#18262d;padding:12px;border-bottom:3px solid #9b3939}
+h1{margin:5px;color:#eee;letter-spacing:4px}
+h1 span{color:#e44}
+#stats{display:flex;justify-content:center;gap:15px;flex-wrap:wrap;padding:10px}
+#game{display:block;width:min(95vw,900px);height:auto;margin:auto;border:3px solid #65777d;background:#203234}
+button{background:#394e58;color:white;border:1px solid #82959c;border-radius:7px;padding:10px;margin:4px;font-weight:bold;cursor:pointer}
+button:hover{background:#526d78}
+#shop{display:none;position:fixed;inset:0;background:#000d;overflow:auto;padding:20px}
+#shopbox{background:#1b2b32;border:2px solid #82959c;border-radius:12px;max-width:650px;margin:20px auto;padding:18px}
+.items{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+.item{background:#30434c;padding:10px;border-radius:8px}
+#help{max-width:850px;margin:12px auto;padding:10px;color:#cbd6d9}
+</style>
+</head>
+<body>
+<header>
+<h1>DEAD <span>ISLAND</span></h1>
+<div id="stats">
+<span>Floor: <b id="floor">1</b></span>
+<span>Health: <b id="health">100</b></span>
+<span>Coins: <b id="coins">0</b></span>
+<span>Kills: <b id="kills">0</b></span>
+<span>Weapon: <b id="weapon">Knife</b></span>
+</div>
+<button onclick="openShop()">STORE [B]</button>
+<button onclick="pauseGame()">PAUSE [P]</button>
+<button onclick="heal()">USE MEDKIT [H]</button>
+<button onclick="toggleAim()">AUTO-AIM: <span id="aim">ON</span></button>
+</header>
+
+<canvas id="game" width="900" height="560"></canvas>
+
+<div id="help">
+<b>CONTROLS:</b> WASD or arrow keys to move · SPACE to attack · SHIFT to sprint · B to open store · H to heal · P to pause · A to toggle auto-aim.
+<br>Defeat zombies, collect coins, defeat a boss every 10 floors and unlock checkpoints!
+</div>
+
+<div id="shop">
+<div id="shopbox">
+<h2>🏰 CASTLE SUPPLY STORE</h2>
+<p>Coins: <b id="shopcoins">0</b></p>
+<h3>WEAPONS</h3>
+<div class="items" id="weapons"></div>
+<h3>UPGRADES</h3>
+<div class="items" id="upgrades"></div>
+<button onclick="closeShop()">RETURN TO GAME</button>
+</div>
+</div>
+
+<script>
+const canvas=document.getElementById("game");
+const c=canvas.getContext("2d");
+const $=id=>document.getElementById(id);
+
+let player={x:450,y:280,hp:100,max:100,speed:190};
+let floor=1,checkpoint=1,coins=0,kills=0,medkits=1;
+let damageUp=0,healthUp=0,armour=0,income=0,fireUp=0;
+let weapon="Knife",owned=["Knife"],autoAim=true;
+let zombies=[],shots=[],keys={},paused=false,shop=false;
+let lastAttack=0,spawnLeft=0,spawnTimer=0,nextFloor=0;
+let bossSpawned=false;
+
+const weapons=[
+{name:"Knife",cost:0,damage:18,rate:430,range:55,type:"melee"},
+{name:"Dagger",cost:180,damage:27,rate:340,range:65,type:"melee"},
+{name:"Pistol",cost:350,damage:24,rate:420,range:310,type:"gun"},
+{name:"Rifle",cost:700,damage:42,rate:560,range:420,type:"gun"},
+{name:"Heavy Rifle",cost:1200,damage:68,rate:700,range:480,type:"gun"},
+{name:"Rocket Launcher",cost:2200,damage:125,rate:1050,range:390,type:"rocket"},
+{name:"Mini Gun",cost:3000,damage:13,rate:85,range:360,type:"gun"},
+{name:"Machine Gun",cost:4200,damage:28,rate:135,range:400,type:"gun"}
+];
+
+function currentWeapon(){return weapons.find(w=>w.name===weapon)}
+function updateUI(){
+$("floor").textContent=floor;
+$("health").textContent=Math.ceil(player.hp)+"/"+player.max;
+$("coins").textContent=coins;
+$("kills").textContent=kills;
+$("weapon").textContent=weapon;
+$("aim").textContent=autoAim?"ON":"OFF";
+}
+function startFloor(){
+zombies=[];shots=[];spawnLeft=Math.min(7+Math.floor(floor*1.35),34);
+spawnTimer=0;nextFloor=0;bossSpawned=false;
+if(floor%10===0){spawnZombie(true);bossSpawned=true;}
+updateUI();
+}
+function spawnZombie(boss=false){
+let side=Math.floor(Math.random()*4),x,y;
+if(side===0){x=Math.random()*850+25;y=30}
+if(side===1){x=870;y=Math.random()*500+25}
+if(side===2){x=Math.random()*850+25;y=530}
+if(side===3){x=30;y=Math.random()*500+25}
+let hp=boss?600:50+floor*12;
+zombies.push({x,y,hp,max:hp,r:boss?29:15,
+speed:(boss?42:45+Math.random()*12)+Math.min(floor,40),
+damage:boss?18:8+floor*.7,boss});
+}
+function nearest(){
+let best=null,d=Infinity;
+for(let z of zombies){let n=Math.hypot(z.x-player.x,z.y-player.y);
+if(n<d&&n<currentWeapon().range+40){best=z;d=n;}}
+return best;
+}
+function attack(){
+let w=currentWeapon(),now=performance.now();
+if(now-lastAttack<w.rate/(1+fireUp*.15)||paused)return;
+lastAttack=now;
+let z=autoAim?nearest():null;
+let dx=z?z.x-player.x:faceX,dy=z?z.y-player.y:faceY;
+let len=Math.hypot(dx,dy)||1;dx/=len;dy/=len;
+faceX=dx;faceY=dy;
+let damage=w.damage+damageUp*5;
+if(w.type==="melee"){
+if(!z){
+let possible=zombies.filter(q=>{
+let d=Math.hypot(q.x-player.x,q.y-player.y);
+let dot=((q.x-player.x)*dx+(q.y-player.y)*dy)/(d||1);
+return d<65&&dot>.35;
+});
+z=possible[0];
+}
+if(z&&Math.hypot(z.x-player.x,z.y-player.y)<w.range+z.r)hitZombie(z,damage);
+}else{
+shots.push({x:player.x,y:player.y,vx:dx*520,vy:dy*520,
+damage,life:w.range/520,rocket:w.type==="rocket"});
+}
+}
+let faceX=1,faceY=0;
+function hitZombie(z,dmg){
+z.hp-=dmg;
+if(z.hp<=0){
+zombies.splice(zombies.indexOf(z),1);
+kills++;
+coins+=Math.round((z.boss?180:12+floor*.7)*(1+income*.2));
+if(kills%10===0)player.hp=Math.min(player.max,player.hp+50);
+if(z.boss){
+checkpoint=floor+1;
+floor++;
+player.hp=Math.min(player.max,player.hp+30);
+alert("BOSS DEFEATED! CHECKPOINT UNLOCKED!");
+}
+updateUI();
+}
+}
+function hurt(n){
+if(player.invuln>0)return;
+player.hp-=n*(1-Math.min(.65,armour*.08));
+player.invuln=.7;
+if(player.hp<=0){
+player.hp=0;paused=true;
+setTimeout(()=>{alert("You were overwhelmed! Respawning at checkpoint "+checkpoint);floor=checkpoint;player.hp=player.max;paused=false;startFloor();},50);
+}
+updateUI();
+}
+function heal(){
+if(medkits>0&&player.hp<player.max){
+medkits--;player.hp=Math.min(player.max,player.hp+45);updateUI();
+}
+}
+function openShop(){
+paused=true;shop=true;
+$("shop").style.display="block";
+renderShop();
+}
+function closeShop(){
+$("shop").style.display="none";shop=false;paused=false;
+}
+function renderShop(){
+$("shopcoins").textContent=coins;
+$("weapons").innerHTML="";
+for(let w of weapons){
+let d=document.createElement("div");d.className="item";
+d.innerHTML="<b>"+w.name+"</b><p>Damage: "+w.damage+"</p>";
+let b=document.createElement("button");
+b.textContent=owned.includes(w.name)?
+(weapon===w.name?"EQUIPPED":"EQUIP"):
+"BUY · "+w.cost+" coins";
+b.onclick=()=>{
+if(owned.includes(w.name)){weapon=w.name;}
+else if(coins>=w.cost){coins-=w.cost;owned.push(w.name);weapon=w.name;}
+renderShop();updateUI();
+};
+d.appendChild(b);$("weapons").appendChild(d);
+}
+let list=[
+["Damage",200,()=>damageUp++],
+["Max Health",250,()=>{healthUp++;player.max+=20;player.hp+=20}],
+["Armour",180,()=>armour++],
+["Medkit",100,()=>medkits++],
+["Income",350,()=>income++],
+["Fire Rate",400,()=>fireUp++]
+];
+$("upgrades").innerHTML="";
+for(let [name,cost,fn] of list){
+let d=document.createElement("div");d.className="item";
+d.innerHTML="<b>"+name+"</b>";
+let b=document.createElement("button");
+b.textContent="UPGRADE · "+cost+" coins";
+b.onclick=()=>{if(coins>=cost){coins-=cost;fn();renderShop();updateUI();}};
+d.appendChild(b);$("upgrades").appendChild(d);
+}
+}
+function pauseGame(){
+if(shop){closeShop();return;}
+paused=!paused;
+if(paused)alert("Game paused. Press P to resume or B for the store.");
+}
+function toggleAim(){autoAim=!autoAim;updateUI();}
+window.addEventListener("keydown",e=>{
+let k=e.key.toLowerCase();keys[k]=true;
+if(k===" "){e.preventDefault();attack();}
+if(k==="b"||k==="i"){if(!shop)openShop();}
+if(k==="h")heal();
+if(k==="p"||k==="escape")pauseGame();
+if(k==="a")toggleAim();
+});
+window.addEventListener("keyup",e=>keys[e.key.toLowerCase()]=false);
+
+function draw(){
+c.fillStyle="#203234";c.fillRect(0,0,900,560);
+for(let y=0;y<560;y+=48)for(let x=0;x<900;x+=48){
+c.fillStyle=((x+y)/48%2===0)?"#263b3b":"#2a4140";
+c.fillRect(x,y,46,46);
+}
+c.fillStyle="#59666a";
+c.fillRect(0,0,900,20);c.fillRect(0,540,900,20);
+c.fillRect(0,0,20,560);c.fillRect(880,0,20,560);
+
+let target=autoAim?nearest():null;
+if(target){
+c.strokeStyle="#ff4444";c.setLineDash([6,5]);
+c.beginPath();c.moveTo(player.x,player.y);c.lineTo(target.x,target.y);c.stroke();c.setLineDash([]);
+c.beginPath();c.arc(target.x,target.y,25,0,Math.PI*2);c.stroke();
+}
+for(let z of zombies){
+c.fillStyle=z.boss?"#963b45":"#62865b";
+c.beginPath();c.arc(z.x,z.y,z.r,0,Math.PI*2);c.fill();
+c.fillStyle="#eee";c.fillRect(z.x-6,z.y-5,4,4);c.fillRect(z.x+3,z.y-5,4,4);
+c.fillStyle="#111";c.fillRect(z.x-20,z.y-z.r-10,40,5);
+c.fillStyle="#78d06d";c.fillRect(z.x-20,z.y-z.r-10,40*Math.max(0,z.hp/z.max),5);
+if(z.boss){c.fillStyle="white";c.font="12px Arial";c.fillText("BOSS",z.x-14,z.y-z.r-15);}
+}
+for(let s of shots){
+c.fillStyle=s.rocket?"orange":"#ffe18a";
+c.beginPath();c.arc(s.x,s.y,s.rocket?6:3,0,Math.PI*2);c.fill();
+}
+c.save();c.translate(player.x,player.y);c.rotate(Math.atan2(faceY,faceX));
+c.fillStyle="#72583b";c.fillRect(-12,-12,18,24);
+c.fillStyle="#536c5c";c.beginPath();c.ellipse(0,0,14,11,0,0,Math.PI*2);c.fill();
+c.fillStyle="#d6ae87";c.beginPath();c.arc(9,0,7,0,Math.PI*2);c.fill();
+c.fillStyle="#ddd";c.fillRect(12,-3,20,5);
+c.restore();
+if(paused&&!shop){c.fillStyle="#0009";c.fillRect(0,0,900,560);c.fillStyle="white";c.font="bold 36px Arial";c.textAlign="center";c.fillText("PAUSED",450,280);}
+}
+function update(dt){
+if(paused)return;
+let dx=(keys.d||keys.arrowright?1:0)-(keys.a||keys.arrowleft?1:0);
+let dy=(keys.s||keys.arrowdown?1:0)-(keys.w||keys.arrowup?1:0);
+if(dx||dy){
+let l=Math.hypot(dx,dy);dx/=l;dy/=l;
+let speed=keys.shift?280:190;
+player.x+=dx*speed*dt;player.y+=dy*speed*dt;
+faceX=dx;faceY=dy;
+}
+player.x=Math.max(35,Math.min(865,player.x));
+player.y=Math.max(35,Math.min(525,player.y));
+if(keys.space)attack();
+if(spawnLeft>0){
+spawnTimer-=dt;
+if(spawnTimer<=0&&zombies.length<10){
+spawnZombie();spawnLeft--;spawnTimer=.9;
+}
+}
+for(let z of [...zombies]){
+let dx=player.x-z.x,dy=player.y-z.y,d=Math.hypot(dx,dy)||1;
+if(d>z.r+14){z.x+=dx/d*z.speed*dt;z.y+=dy/d*z.speed*dt;}
+else{z.cool=(z.cool||0)-dt;if(z.cool<=0){hurt(z.damage);z.cool=1;}}
+}
+for(let s of [...shots]){
+s.x+=s.vx*dt;s.y+=s.vy*dt;s.life-=dt;
+let z=zombies.find(q=>Math.hypot(q.x-s.x,q.y-s.y)<q.r+7);
+if(z){
+if(s.rocket){for(let q of [...zombies])if(Math.hypot(q.x-s.x,q.y-s.y)<90)hitZombie(q,s.damage);}
+else hitZombie(z,s.damage);
+s.life=0;
+}
+if(s.life<=0)shots.splice(shots.indexOf(s),1);
+}
+if(spawnLeft===0&&zombies.length===0){
+if(!nextFloor)nextFloor=3;
+else{nextFloor-=dt;if(nextFloor<=0){
+if(floor<101){floor++;player.hp=Math.min(player.max,player.hp+10);startFloor();}
+else{paused=true;alert("YOU CONQUERED THE CASTLE!");}
+}}
+}
+}
+let last=performance.now();
+function loop(now){
+let dt=Math.min(.04,(now-last)/1000);last=now;
+update(dt);draw();updateUI();requestAnimationFrame(loop);
+}
+startFloor();updateUI();requestAnimationFrame(loop);
+</script>
+</body>
+</html>
+from pathlib import Path
+
+src = Path("/mnt/data/dead-island-update-2.0.html")
+if not src.exists():
+    raise FileNotFoundError("The previous DEAD ISLAND update file is not available in this session.")
+
+html = src.read_text(encoding="utf-8")
+
+# Give every zombie its own one-second attack cooldown.
+html = html.replace(
+    "speed:(boss?0.62:0.62+Math.min(floor*.012,.55)),boss,hit:0});",
+    "speed:(boss?0.62:0.62+Math.min(floor*.012,.55)),boss,hit:0,attackTimer:0});"
+)
+
+old = """  if(d<player.r+q.r+3){player.hp-=((q.boss?19:9)-player.armour*1.4)*dt;if(player.hp<=0){player.hp=0;floor=checkpoint;player.hp=player.maxHp;player.x=W/2;player.y=H/2;startFloor();$('message').textContent='You were defeated! Respawned at checkpoint floor '+checkpoint+'. Your coins, weapons and upgrades are safe.';}}
+"""
+new = """  // Zombies attack when they get within dagger range (105 pixels).
+  // Each zombie deals 10 damage once per second, rather than every frame.
+  q.attackTimer=Math.max(0,q.attackTimer-dt);
+  if(d<=weapons[1].range && q.attackTimer<=0){
+   player.hp-=10;
+   q.attackTimer=1;
+   $('message').textContent='A zombie hit you! You took 10 damage.';
+   if(player.hp<=0){
+    player.hp=0;
+    floor=checkpoint;
+    player.hp=player.maxHp;
+    player.x=W/2;
+    player.y=H/2;
+    startFloor();
+    $('message').textContent='You were defeated! Respawned at checkpoint floor '+checkpoint+'. Your coins, weapons and upgrades are safe.';
+   }
+  }
+"""
+if old not in html:
+    raise ValueError("Could not find the existing zombie attack code to safely update.")
+html = html.replace(old, new)
+
+out = Path("/mnt/data/dead-island-update-2.1.html")
+out.write_text(html, encoding="utf-8")
+print(f"Created {out} ({len(html):,} characters)")
